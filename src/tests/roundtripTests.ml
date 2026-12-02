@@ -101,6 +101,60 @@ let fields n g =
 
 let absent : ast = Builder.TOption TEmpty
 
+(* The classes of an attributed value, as tyr's inferred types have them
+   ([<data.frame, ~@"[<-", `a>]): classes and method classes, each present,
+   absent or unknown, then a tail. A present class can exclude subclasses
+   ([c \ d]). The method classes are [print], the method of the declared
+   classes, and ["[<-"], whose name must be quoted. *)
+let cls : Classes.cls Gen.t =
+  Gen.oneof_weighted [
+    3, Gen.map (fun c -> Classes.Class c) (Gen.oneof_list class_names) ;
+    2, Gen.map (fun m -> Classes.Method m) (Gen.oneof_list [ "print" ; "[<-" ]) ]
+
+let line : Classes.line Gen.t =
+  Gen.oneof_weighted [
+    4, Gen.map (fun c -> Classes.L (c, [])) cls ;
+    1, Gen.map2 (fun c d -> Classes.L (c, [ Classes.L (d, []) ])) cls cls ]
+
+let rvar_name = Gen.oneof_list [ "`a" ; "`b" ]
+
+(* A row variable formula in DNF: a union of intersections of row variables
+   and negated ones. *)
+let dnf : (string list * string list) list Gen.t =
+  let clause = Gen.pair (Gen.list_size (Gen.int_range 1 2) rvar_name)
+      (Gen.list_size (Gen.int_bound 1) rvar_name) in
+  Gen.list_size (Gen.int_range 1 2) clause
+
+let tail : string Classes.tail Gen.t =
+  let open Classes in
+  Gen.oneof_weighted [
+    3, Gen.return Unknown ;
+    1, Gen.return (Tail (PresentOr, [])) ;
+    1, Gen.return (Tail (AbsentOr, [])) ;
+    2, Gen.map (fun d -> Tail (Exactly, d)) dnf ;
+    1, Gen.map (fun d -> Tail (PresentOr, d)) dnf ;
+    1, Gen.map (fun d -> Tail (AbsentOr, d)) dnf ]
+
+let classes : string Builder.classes Gen.t =
+  let open Builder in
+  Gen.oneof_weighted [
+    1, Gen.return CAny ;
+    1, Gen.return CNoClass ;
+    6, Gen.map3 (fun (pos, neg) unk tail -> CClasses { pos ; neg ; unk ; tail })
+         (Gen.pair (Gen.list_size (Gen.int_bound 2) line) (Gen.list_size (Gen.int_bound 2) cls))
+         (Gen.list_size (Gen.int_bound 1) line) tail ]
+
+(* The other attributes: any, or a record ([with { names: CHR, any }]). *)
+let attrs (sub : ast Gen.t) : ast Gen.t =
+  let open Builder in
+  Gen.oneof_weighted [
+    2, Gen.return TAny ;
+    1, Gen.map2 (fun bindings tl -> TList { bindings ; tl })
+         (Gen.list_size (Gen.int_bound 2) (Gen.pair (Gen.oneof_list [ "names" ; "dim" ]) sub)
+          |> Gen.map (List.fold_left (fun acc (l, t) ->
+              if List.mem_assoc l acc then acc else acc @ [ l, t ]) []))
+         (Gen.oneof_list [ absent ; TOption TAny ]) ]
+
 let rec ty depth : ast Gen.t =
   let open Builder in
   if depth <= 0 then
@@ -124,6 +178,12 @@ let rec ty depth : ast Gen.t =
            let pos_tl, named_tl = match tl with None -> absent, absent | Some t -> t, t in
            TArrow (TArg { pos_named ; pos_tl ; named = [] ; named_tl }, ret))
            (fields 3 field) (Gen.option sub) sub ;
+      (* Signatures with parameters after the [...], which can only be passed
+         by name. *)
+      1, Gen.map3 (fun (pos_named, named) tl ret ->
+           let named = List.filter (fun (l, _) -> not (List.mem_assoc l pos_named)) named in
+           TArrow (TArg { pos_named ; pos_tl = tl ; named ; named_tl = tl }, ret))
+           (Gen.pair (fields 2 field) (fields 2 field)) sub sub ;
       (* Attributes: no class, or a class. *)
       1, Gen.map (fun content -> TAttr { content ; classes = CNoClass ; attrs = TAny }) sub ;
       1, Gen.map2 (fun content cls ->
@@ -132,6 +192,10 @@ let rec ty depth : ast Gen.t =
                                         unk = [] ; tail = Unknown } ;
                    attrs = TAny })
            sub (Gen.oneof_list class_names) ;
+      (* Classes as tyr infers them: present, absent and unknown classes and
+         method classes, a tail (row variables), other attributes. *)
+      2, Gen.map3 (fun content classes attrs -> TAttr { content ; classes ; attrs })
+           sub classes (attrs sub) ;
       1, Gen.map (fun t -> TCPtr t) sub ;
       (* A recursive list type: x = leaf | { a: x }. *)
       1, Gen.map (fun leaf ->

@@ -127,9 +127,14 @@ let print prec assoc fmt t =
     (* With any classes and attributes, only the content is printed: [ff] is
        the vector [ff] with any attributes. Not when the content is a node of
        a recursive type: the name of the node is also its content alone, e.g.
-       [x1] in [{ a: x1 } where x1 = s(ff) | s({ a: x1<...> })]. *)
+       [x1] in [{ a: x1 } where x1 = s(ff) | s({ a: x1<...> })]. Nor when
+       the content has a type variable at its top level: [LGL & 'a] alone
+       reads as the variable constraining the whole value, not the content
+       ([(LGL & 'a)<...>]). *)
     let is_node d = match d.Printer.op with Node _ -> true | _ -> false in
-    if anyclass && anyattr && is_descr_attr_content content && not (is_node content) then
+    let has_toplevel_vars d = Ty.vars_toplevel d.Printer.ty |> VarSet.is_empty |> not in
+    if anyclass && anyattr && is_descr_attr_content content && not (is_node content)
+       && not (has_toplevel_vars content) then
       Format.fprintf fmt "%a" (Pp.print_struct_descr_ctx prec assoc) content
     else if anyattr then
       Prec.fprintf prec assoc attr_info fmt "%a%a"
