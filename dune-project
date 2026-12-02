@@ -30,7 +30,7 @@
 (package
  (name rstt-repl)
  (synopsis "R Set-Theoretic Types REPL library")
- (depends rstt menhir)
+ (depends rstt menhir (qcheck-core :with-test))
 )
 
 (package
